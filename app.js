@@ -3,7 +3,7 @@
    Works offline: everything is saved on this device first, then synced to Jodi's Google Sheet
    through her Apps Script web app. Months are kept forever; each new month starts fresh. */
 
-const APP_VERSION = "2.6.1";
+const APP_VERSION = "2.6.2";
 const KINDS = ["items", "time", "rotation", "notes", "settings", "assoc", "tpam", "vclients", "vwork", "aclients", "awork", "social"];
 const BOOL = new Set(["done", "star", "void", "manual", "inactive"]);
 const NUM = new Set(["stage", "order", "step", "priority", "dueDay", "fee", "camDays"]);
@@ -421,6 +421,9 @@ function recRow(x) {
 /* ================= VICKI'S ================= */
 const svcName = k => (V_SVCS.find(s => s[0] === k) || [, k])[1];
 function vDue(w, m) { if (w.start && m < w.start) return false; const mo = Number(m.slice(5)); if (w.freq === "q") return mo % 3 === 0; if (w.freq === "a") return mo === 12; return true; }
+function vLastDue(w, m) { let x = m; for (let i = 0; i < 13 && !vDue(w, x); i++) x = addM(x, -1); return vDue(w, x) ? x : ""; }
+// Quarterly and annual work can only be received or completed once the quarter/year is over; monthly can be marked in the month itself.
+function vOpenFor(w, d) { return w.freq === "q" || w.freq === "a" ? d < thisMonth() : d <= thisMonth(); }
 function vComplete(w) { return w.cthru && w.rthru && w.cthru >= w.rthru; }
 function vCell(w, m) {
   if (w.start && m < w.start) return ["", "Not started yet"];
@@ -463,7 +466,7 @@ function renderVicki(main) {
   const svc = S.vsvc; let ws = live("vwork").filter(w => w.svc === svc && DB.vclients.get(w.client) && !DB.vclients.get(w.client).void);
   const legend = el("div", { class: "legend" }, ...[["s5", "Complete"], ["s1", "Received · working"], ["s2", "Waiting on docs"], ["s4", "Waiting on review"], ["nr", "Not received"], ["na", "Not due"]].map(([c, t]) => el("span", {}, el("i", { class: "cell " + c }), t)));
   main.append(legend);
-  const lastDueBy = w => { let x = m; for (let i = 0; i < 13 && !vDue(w, x); i++) x = addM(x, -1); return vDue(w, x) ? x : ""; };
+  const lastDueBy = w => vLastDue(w, m);
   const notDue = w => w.freq && w.freq !== "m" && !vDue(w, m) && (!lastDueBy(w) || (w.cthru && w.cthru >= lastDueBy(w)));
   const later = ws.filter(notDue); ws = ws.filter(w => !notDue(w));
   const blk = w => !!(w.blocker && !(w.cthru && w.cthru >= m));
@@ -508,7 +511,7 @@ function vRow(w, m) {
   const status = w.cthru ? "Complete through " + mShort(w.cthru) : "Nothing complete yet";
   const row = el("button", { type: "button", class: "vrow" + (open ? " sel" : ""), "aria-expanded": open ? "true" : "false", onclick: () => { open ? S.open.delete("v:" + w.id) : S.open.add("v:" + w.id); render(true); } },
     el("div", { class: "vr-h" }, el("span", { class: "vr-n", text: c.name }), w.svc === "books" && c.software ? el("span", { class: "chip", text: c.software === "qbo" ? "QBO" : "Desktop" }) : null, w.priority === 1 ? el("span", { class: "chip over", text: "High" }) : w.priority === 3 ? el("span", { class: "chip", text: "Low" }) : null,
-      (w.cthru && w.cthru >= m) || (!vDue(w, m) && vComplete(w)) ? stepChip("Printed & complete", "s5") : working || w.vstep ? stepChip(stp[1], stp[2]) : stepChip("Waiting to receive", "nr")),
+      (w.cthru && w.cthru >= m) || (!vDue(w, m) && (vLastDue(w, m) ? w.cthru && w.cthru >= vLastDue(w, m) : vComplete(w))) ? stepChip("Printed & complete", "s5") : working || w.vstep ? stepChip(stp[1], stp[2]) : stepChip("Waiting to receive", "nr")),
     strip,
     el("div", { class: "vr-s", text: status + (working ? " · received through " + mShort(w.rthru) : "") + (w.freq === "q" ? " · quarterly" : w.freq === "a" ? " · annual" : "") }),
     blockerLine(!(w.cthru && w.cthru >= m) && w.blocker));
@@ -551,7 +554,7 @@ function vDetail(w, c) {
   const prevDue = p => { if (!p) return ""; let x = addM(p, -1); for (let i = 0; i < 13 && !vDue(w, x); i++) x = addM(x, -1); return vDue(w, x) ? x : ""; };
   const steps = el("div", { class: "stepper" });
   V_STEPS.forEach(([k, n, cls]) => steps.append(el("button", { type: "button", class: (w.vstep === k ? "on " : "") + cls, "aria-pressed": w.vstep === k ? "true" : "false", onclick: () => { if (w.vstep === k) { save({ vstep: "" }); render(true); } else if (k === "progress" || k === "review") move({ vstep: k }); else { save({ vstep: k }); render(true); } } }, n)));
-  const pcD = w.rthru && (!w.cthru || w.cthru < w.rthru) ? w.rthru : nextDue(w.cthru), pcOk = pcD <= thisMonth();
+  const pcD = w.rthru && (!w.cthru || w.cthru < w.rthru) ? w.rthru : nextDue(w.cthru), pcOk = vOpenFor(w, pcD);
   steps.append(el("button", { type: "button", class: "s5", disabled: !pcOk, title: pcOk ? "" : "Everything up to this month is already complete", onclick: () => { if (!pcOk) return; move({ cthru: pcD, rthru: !w.rthru || w.rthru < pcD ? pcD : w.rthru, vstep: "" }); setStatus(mShort(pcD) + " marked printed & complete."); } }, pcOk ? "Printed & complete " + mShort(pcD) : "Printed & complete"));
   const mi = (id, v, f) => { const i = el("input", { type: "month", id }); i.value = v || ""; i.addEventListener("change", () => { save({ [f]: i.value }); render(true); }); return i; };
   const soft = el("select", { id: "vs-" + w.id }, ...V_SOFT.map(([k, n]) => el("option", { value: k, text: n }))); soft.value = c.software || "";
@@ -567,8 +570,8 @@ function vDetail(w, c) {
   return el("div", { class: "detail-card" },
     links.childNodes.length ? links : null,
     el("div", { class: "btnrow" },
-      nextDue(w.rthru) <= thisMonth() ? el("button", { type: "button", class: "btn", text: "Received " + mShort(nextDue(w.rthru)), onclick: () => { move({ rthru: nextDue(w.rthru), vstep: w.rthru && w.cthru && w.cthru < w.rthru ? w.vstep : "" }); setStatus(mShort(nextDue(w.rthru)) + " marked received."); } }) : el("div", { class: "hint small", text: "Received through " + mShort(w.rthru) + " — nothing newer to receive yet." }),
-      nextDue(w.cthru) <= thisMonth() ? el("button", { type: "button", class: "btn ghost", text: "Complete " + mShort(nextDue(w.cthru)), onclick: () => { const d = nextDue(w.cthru); move({ cthru: d, rthru: !w.rthru || w.rthru < d ? d : w.rthru, vstep: "" }); setStatus(mShort(d) + " marked complete."); } }) : null),
+      vOpenFor(w, nextDue(w.rthru)) ? el("button", { type: "button", class: "btn", text: "Received " + mShort(nextDue(w.rthru)), onclick: () => { move({ rthru: nextDue(w.rthru), vstep: w.rthru && w.cthru && w.cthru < w.rthru ? w.vstep : "" }); setStatus(mShort(nextDue(w.rthru)) + " marked received."); } }) : el("div", { class: "hint small", text: w.rthru ? "Received through " + mShort(w.rthru) + " — " + (w.freq === "q" ? "next quarter isn't over yet." : w.freq === "a" ? "this year isn't over yet." : "nothing newer to receive yet.") : (w.freq === "a" ? "The year isn't over yet." : w.freq === "q" ? "The quarter isn't over yet." : "Nothing to receive yet.") }),
+      vOpenFor(w, nextDue(w.cthru)) ? el("button", { type: "button", class: "btn ghost", text: "Complete " + mShort(nextDue(w.cthru)), onclick: () => { const d = nextDue(w.cthru); move({ cthru: d, rthru: !w.rthru || w.rthru < d ? d : w.rthru, vstep: "" }); setStatus(mShort(d) + " marked complete."); } }) : null),
     (w.cthru || w.rthru) ? el("div", { class: "btnrow" },
       w.cthru ? el("button", { type: "button", class: "btn ghost small", text: "↩ Undo complete " + mShort(w.cthru), onclick: () => { save({ cthru: prevDue(w.cthru) }); setStatus(mShort(w.cthru) + " is back to not complete."); render(true); } }) : null,
       w.rthru ? el("button", { type: "button", class: "btn ghost small", text: "↩ Undo received " + mShort(w.rthru), onclick: () => { const r = prevDue(w.rthru); save({ rthru: r, cthru: w.cthru && (!r || w.cthru > r) ? r : w.cthru, vstep: "" }); setStatus(mShort(w.rthru) + " is back to not received."); render(true); } }) : null) : null,
